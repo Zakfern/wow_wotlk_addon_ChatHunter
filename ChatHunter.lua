@@ -1,11 +1,22 @@
 -- ============================================
--- НАСТРОЙКИ
+-- НАСТРОЙКИ С СОХРАНЕНИЕМ
 -- ============================================
-local PATTERN = "FARM;FOC"
-local EXCLUDE_PATTERN = "WTS;WTB;BOOST"
-local MAX_MESSAGES = 100
-local foundMessages = {}
-local isAddonEnabled = true
+-- Создаем таблицу для сохранения
+if not ChatHunterDB then
+    ChatHunterDB = {}
+end
+
+-- Загружаем сохраненные настройки или используем значения по умолчанию
+local PATTERN = ChatHunterDB.pattern or "FARM;FOC"
+local EXCLUDE_PATTERN = ChatHunterDB.excludePattern or "WTS;WTB;BOOST"
+local MAX_MESSAGES = ChatHunterDB.maxMessages or 100
+local SOUND_INDEX = ChatHunterDB.soundIndex or 1
+
+-- ============================================
+-- НАСТРОЙКИ ДЛЯ ЗАЩИТЫ ОТ ДУБЛЕЙ
+-- ============================================
+local DEDUPLICATION_TIME = 30 -- Время в секундах, в течение которого сообщение считается дублем
+local DEDUPLICATION_ENABLED = true -- Включить/отключить защиту от дублей
 
 -- ============================================
 -- ЗВУКИ (безопасные ID для WotLK 3.3.5)
@@ -21,7 +32,58 @@ local SOUNDS = {
     {name = "Тишина", sound = 0}
 }
 
-local currentSoundIndex = 1
+local currentSoundIndex = SOUND_INDEX
+local foundMessages = {}
+local isAddonEnabled = true
+
+-- ============================================
+-- ФУНКЦИЯ СОХРАНЕНИЯ НАСТРОЕК
+-- ============================================
+function ChatHunter_SaveSettings()
+    ChatHunterDB.pattern = PATTERN
+    ChatHunterDB.excludePattern = EXCLUDE_PATTERN
+    ChatHunterDB.maxMessages = MAX_MESSAGES
+    ChatHunterDB.soundIndex = currentSoundIndex
+end
+
+-- ============================================
+-- ФУНКЦИЯ ПРОВЕРКИ НА ДУБЛЬ
+-- ============================================
+local messageHistory = {} -- Хранит историю сообщений для проверки дублей
+
+function ChatHunter_IsDuplicate(sender, message, channel)
+    if not DEDUPLICATION_ENABLED then
+        return false
+    end
+
+    if not sender or not message then
+        return false
+    end
+
+    local currentTime = time()
+    local key = string.lower(sender .. ":" .. message .. ":" .. channel)
+
+    -- Проверяем, есть ли такое сообщение в истории
+    if messageHistory[key] then
+        local lastSeen = messageHistory[key]
+        if currentTime - lastSeen <= DEDUPLICATION_TIME then
+            return true -- Это дубль
+        end
+    end
+
+    -- Обновляем историю
+    messageHistory[key] = currentTime
+
+    -- Очищаем старые записи (старше DEDUPLICATION_TIME * 2)
+    local cleanupTime = currentTime - (DEDUPLICATION_TIME * 2)
+    for k, v in pairs(messageHistory) do
+        if v < cleanupTime then
+            messageHistory[k] = nil
+        end
+    end
+
+    return false
+end
 
 -- ============================================
 -- БЕЗОПАСНАЯ ФУНКЦИЯ ДЛЯ ВОСПРОИЗВЕДЕНИЯ ЗВУКА
@@ -287,6 +349,8 @@ function ChatHunter_NextSound()
         currentSoundIndex = 1
     end
 
+    ChatHunter_SaveSettings()
+
     pcall(function()
         local soundBtn = ChatHunterFrameSoundButton
         if soundBtn then
@@ -409,7 +473,7 @@ local function CreateMainWindow()
         local frame = CreateFrame("Frame", "ChatHunterFrame", UIParent)
         if not frame then return end
 
-        frame:SetSize(650, 450)
+        frame:SetSize(650, 470)
         frame:SetPoint("CENTER")
         frame:SetBackdrop({
             bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
@@ -506,10 +570,14 @@ local function CreateMainWindow()
                     PATTERN = text
                     EXCLUDE_PATTERN = exText or ""
                     foundMessages = {}
+
+                    ChatHunter_SaveSettings()
+
                     UpdateDisplay()
                     UpdateCounter()
                     print("|cff00ff00[ChatHunter]|r Искать: " .. PATTERN)
                     print("|cff00ff00[ChatHunter]|r Игнор: " .. EXCLUDE_PATTERN)
+                    print("|cff00ff00[ChatHunter]|r Настройки сохранены!")
                 end
             end)
         end
@@ -521,6 +589,7 @@ local function CreateMainWindow()
             clearBtn:SetText("Очистить")
             clearBtn:SetScript("OnClick", function()
                 foundMessages = {}
+                messageHistory = {} -- Очищаем историю дублей
                 UpdateDisplay()
                 UpdateCounter()
                 print("|cff00ff00[ChatHunter]|r Очищено")
@@ -538,16 +607,48 @@ local function CreateMainWindow()
             end)
         end
 
+        local resetBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        if resetBtn then
+            resetBtn:SetSize(80, 25)
+            resetBtn:SetPoint("LEFT", soundBtn, "RIGHT", 5, 0)
+            resetBtn:SetText("Сброс")
+            resetBtn:SetScript("OnClick", function()
+                PATTERN = "FARM;FOC"
+                EXCLUDE_PATTERN = "WTS;WTB;BOOST"
+                currentSoundIndex = 1
+                foundMessages = {}
+                messageHistory = {}
+
+                ChatHunter_SaveSettings()
+
+                if input then input:SetText(PATTERN) end
+                if excludeInput then excludeInput:SetText(EXCLUDE_PATTERN) end
+                if soundBtn then soundBtn:SetText("🔊 " .. SOUNDS[currentSoundIndex].name) end
+
+                UpdateDisplay()
+                UpdateCounter()
+                print("|cff00ff00[ChatHunter]|r Настройки сброшены до стандартных")
+            end)
+        end
+
+        -- Информация о защите от дублей
+        local dedupInfo = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if dedupInfo then
+            dedupInfo:SetPoint("TOPLEFT", 15, -88)
+            dedupInfo:SetText("Защита от дублей: " .. DEDUPLICATION_TIME .. " сек")
+            dedupInfo:SetTextColor(0.7, 0.7, 0.3)
+        end
+
         scrollFrame = CreateFrame("ScrollFrame", nil, frame)
         if scrollFrame then
-            scrollFrame:SetSize(620, 330)
-            scrollFrame:SetPoint("TOPLEFT", 15, -95)
+            scrollFrame:SetSize(620, 310)
+            scrollFrame:SetPoint("TOPLEFT", 15, -105)
             scrollFrame:SetPoint("BOTTOMRIGHT", -15, 15)
         end
 
         scrollChild = CreateFrame("Frame", nil, scrollFrame)
         if scrollChild then
-            scrollChild:SetSize(600, 330)
+            scrollChild:SetSize(600, 310)
             scrollFrame:SetScrollChild(scrollChild)
         end
 
@@ -584,7 +685,7 @@ local function CreateMainWindow()
                 scrollChild = CreateFrame("Frame", nil, scrollFrame)
                 if not scrollChild then return end
 
-                scrollChild:SetSize(600, 330)
+                scrollChild:SetSize(600, 310)
                 scrollFrame:SetScrollChild(scrollChild)
 
                 if #foundMessages == 0 then
@@ -771,7 +872,7 @@ end
 CreateMinimapButton()
 
 -- ============================================
--- ОБРАБОТЧИК ЧАТА
+-- ОБРАБОТЧИК ЧАТА С ЗАЩИТОЙ ОТ ДУБЛЕЙ
 -- ============================================
 local eventFrame = CreateFrame("Frame")
 
@@ -821,20 +922,27 @@ function eventFrame:OnEvent(event, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg
         end
 
         if ChatHunter_MatchesPattern(message, PATTERN, EXCLUDE_PATTERN) then
-            table.insert(foundMessages, {
-                sender = sender,
-                message = message,
-                channel = channelName,
-                time = date("%H:%M:%S")
-            })
+            -- Проверяем на дубль
+            if not ChatHunter_IsDuplicate(sender, message, channelName) then
+                table.insert(foundMessages, {
+                    sender = sender,
+                    message = message,
+                    channel = channelName,
+                    time = date("%H:%M:%S")
+                })
 
-            if #foundMessages > MAX_MESSAGES then
-                table.remove(foundMessages, 1)
+                if #foundMessages > MAX_MESSAGES then
+                    table.remove(foundMessages, 1)
+                end
+
+                ChatHunter_PlayCurrentSound()
+                ChatHunter_ShowNotification(sender, message, channelName)
+                UpdateDisplay()
+            else
+                -- Дубль, просто игнорируем
+                -- Можно раскомментировать для отладки:
+                -- print("|cffff8800[ChatHunter]|r Дубль игнорирован: " .. message)
             end
-
-            ChatHunter_PlayCurrentSound()
-            ChatHunter_ShowNotification(sender, message, channelName)
-            UpdateDisplay()
         end
     end)
 end
@@ -864,7 +972,7 @@ end
 eventFrame:SetScript("OnEvent", eventFrame.OnEvent)
 
 -- ============================================
--- КОМАНДЫ (ИСПРАВЛЕННАЯ ВЕРСИЯ)
+-- КОМАНДЫ
 -- ============================================
 SLASH_CHATHUNTER1 = "/ch"
 SLASH_CHATHUNTER2 = "/chathunter"
@@ -884,6 +992,7 @@ function SlashCmdHandler(msg)
             end
         elseif msg == "clear" then
             foundMessages = {}
+            messageHistory = {}
             UpdateDisplay()
             print("|cff00ff00[ChatHunter]|r Очищено")
         elseif msg == "sound" then
@@ -892,24 +1001,55 @@ function SlashCmdHandler(msg)
             if soundBtn then
                 soundBtn:SetText("🔊 " .. SOUNDS[currentSoundIndex].name)
             end
+        elseif msg == "reset" then
+            PATTERN = "FARM;FOC"
+            EXCLUDE_PATTERN = "WTS;WTB;BOOST"
+            currentSoundIndex = 1
+            foundMessages = {}
+            messageHistory = {}
+
+            ChatHunter_SaveSettings()
+
+            local input = ChatHunterInput
+            local excludeInput = ChatHunterExcludeInput
+            local soundBtn = ChatHunterFrameSoundButton
+
+            if input then input:SetText(PATTERN) end
+            if excludeInput then excludeInput:SetText(EXCLUDE_PATTERN) end
+            if soundBtn then soundBtn:SetText("🔊 " .. SOUNDS[currentSoundIndex].name) end
+
+            UpdateDisplay()
+            print("|cff00ff00[ChatHunter]|r Настройки сброшены до стандартных")
+        elseif msg == "dedup" then
+            -- Переключаем защиту от дублей
+            DEDUPLICATION_ENABLED = not DEDUPLICATION_ENABLED
+            print("|cff00ff00[ChatHunter]|r Защита от дублей: " .. (DEDUPLICATION_ENABLED and "ВКЛЮЧЕНА" or "ОТКЛЮЧЕНА"))
         elseif msg == "help" then
             print("|cff00ff00[ChatHunter]|r Команды:")
             print("/ch show - показать окно")
             print("/ch hide - скрыть окно")
             print("/ch clear - очистить историю")
             print("/ch sound - переключить звук")
+            print("/ch reset - сбросить настройки")
+            print("/ch dedup - включить/отключить защиту от дублей")
             print("/ch help - эта справка")
             print("")
             print("|cffffffffПаттерны (через ;):|r")
             print("Искать: " .. PATTERN)
             print("Игнор: " .. EXCLUDE_PATTERN)
             print("Звук: " .. SOUNDS[currentSoundIndex].name)
+            print("Защита от дублей: " .. (DEDUPLICATION_ENABLED and "ВКЛ" or "ВЫКЛ") .. " (" .. DEDUPLICATION_TIME .. " сек)")
         else
             if msg and msg ~= "" then
                 PATTERN = msg
                 foundMessages = {}
+                messageHistory = {}
+
+                ChatHunter_SaveSettings()
+
                 UpdateDisplay()
                 print("|cff00ff00[ChatHunter]|r Искать: " .. PATTERN)
+                print("|cff00ff00[ChatHunter]|r Настройки сохранены!")
             else
                 print("|cff00ff00[ChatHunter]|r Используйте /ch help")
             end
@@ -921,10 +1061,12 @@ end
 -- ИНИЦИАЛИЗАЦИЯ
 -- ============================================
 print("|cff00ff00══════════════════════════════════════╗|r")
-print("|cff00ff00║     ChatHunter v2.4 (Security)      ║|r")
+print("|cff00ff00║     ChatHunter v2.6 (No Duplicates) ║|r")
 print("|cff00ff00║  Искать: " .. PATTERN .. string.rep(" ", 22 - string.len(PATTERN)) .. "║|r")
 print("|cff00ff00║  Игнор: " .. EXCLUDE_PATTERN .. string.rep(" ", 22 - string.len(EXCLUDE_PATTERN)) .. "║|r")
 print("|cff00ff00║  Звук: " .. SOUNDS[currentSoundIndex].name .. string.rep(" ", 22 - string.len(SOUNDS[currentSoundIndex].name)) .. "║|r")
+print("|cff00ff00║  Защита от дублей: ВКЛ (" .. DEDUPLICATION_TIME .. " сек)║|r")
+print("|cff00ff00║  /ch dedup - вкл/выкл защиту       ║|r")
 print("|cff00ff00║  ЛКМ - /w | ПКМ - меню              ║|r")
 print("|cff00ff00║  Используйте /ch help для справки    ║|r")
 print("|cff00ff00╚══════════════════════════════════════╝|r")
